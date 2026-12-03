@@ -1,4 +1,4 @@
-const HP_RELEASE = 'production_20261203_factory_statement_1';
+const HP_RELEASE = 'production_20261203_backup_receipt_1';
 const HP_CACHE = 'haydar-preview-pwa-' + HP_RELEASE;
 const HP_INDEX = './index.html?v=' + HP_RELEASE;
 const HP_OFFLINE = './offline.html?v=' + HP_RELEASE;
