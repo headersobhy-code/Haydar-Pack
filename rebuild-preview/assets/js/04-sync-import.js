@@ -56,6 +56,14 @@
   }
   function counts(data){data=data||{};return {clients:(data.clients||[]).length,factories:(data.factories||[]).length,orders:(data.orders||[]).length,payments:(data.payments||[]).length,transfers:(data.transfers||[]).length,expenses:(data.expenses||[]).length,capitalMoves:(data.capitalMoves||[]).length,documents:(data.documents||[]).length,deleted:(data.deletedItems||[]).length+(data.deletedLog||[]).length+(data.deletedArchive||[]).length}}
   function useful(data){var c=counts(data);return Object.keys(c).reduce(function(s,k){return s+Number(c[k]||0)},0)}
+  function hasBackupData(data){
+    var c=counts(data);
+    if(Object.keys(c).some(function(k){return k!=='factories' && c[k]>0}))return true;
+    if((data.houseExpenses||[]).length || (data.walletAdjustments||[]).length)return true;
+    return (data.factories||[]).some(function(factory){
+      return ['شريف','كوركت بلاست','القناطر'].indexOf(factory.name)<0 || !!factory.phone || Number(factory.debt)!==0;
+    });
+  }
   function meta(){return readJSON(META_KEY,{version:VERSION,lastLocalSaveAt:'',lastDeviceBackupAt:'',lastCloudBackupAt:'',lastCloudBackupAttemptAt:'',cloudBackupError:''})}
   function saveMeta(m){m.version=VERSION;writeJSON(META_KEY,m)}
   function openIDB(){
@@ -114,13 +122,17 @@
     return createLocalSnapshot('before-'+reason).then(function(){
       if(restore && (restore.oldStamp!==meta().lastLocalSaveAt || restore.oldData!==JSON.stringify(window.DB))) throw new Error('تغيرت بيانات الجهاز أثناء الاسترجاع');
       var incoming=cleanData(data);
-      if(!writeJSON(LOCAL_KEY,incoming)) throw new Error('تعذر حفظ البيانات المستوردة على الجهاز');
-      window.DB=incoming;
-      DB=incoming;
-      var status=meta();
-      status.lastLocalSaveAt=restore ? restore.date : now();
-      saveMeta(status);
-      return persistMirror(reason,false);
+      var stamp=now();
+      return idbPut(STATE_STORE,{key:CURRENT_KEY,version:VERSION,updatedAt:stamp,serial:++saveSerial,reason:reason,counts:counts(incoming),data:incoming}).then(function(){
+        if(!writeJSON(LOCAL_KEY,incoming)){
+          try{HPPreviewStorage.removeItem(LOCAL_KEY)}catch(e){}
+        }
+        window.DB=incoming;
+        DB=incoming;
+        var status=meta();
+        status.lastLocalSaveAt=restore ? restore.date : now();
+        saveMeta(status);
+      });
     }).then(function(){try{if(typeof migrate==='function')migrate();if(typeof refreshAll==='function')refreshAll()}catch(e){};return report});
   }
   function importFile(input){
@@ -142,7 +154,7 @@
   function uploadSnapshot(manual){
     if(!backend){if(manual)toastSafe('رابط Google Drive غير مضبوط');return Promise.resolve(false)}
     if(!navigator.onLine){if(manual)toastSafe('لا يوجد إنترنت — الداتا محفوظة على الجهاز');return Promise.resolve(false)}
-    var data=cleanData(window.DB||{}),report=validate(data);if(!useful(data)||!report.ok){if(manual)toastSafe('تم منع الـBackup: الداتا تحتاج مراجعة');return Promise.resolve(false)}
+    var data=cleanData(window.DB||{}),report=validate(data);if(!hasBackupData(data)||!report.ok){if(manual)toastSafe('لا توجد بيانات عمل صالحة للنسخ');return Promise.resolve(false)}
     var bytes=crypto.getRandomValues(new Uint8Array(16));
     var token='lf_'+Array.from(bytes, function(b){return b.toString(16).padStart(2,'0')}).join('');
     var m=meta();m.lastCloudBackupAttemptAt=now();m.cloudBackupError='';saveMeta(m);
