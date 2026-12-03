@@ -1,4 +1,4 @@
-const HP_RELEASE = 'production_20261203_factory_cloud_1';
+const HP_RELEASE = 'production_20261203_documents_1';
 const HP_CACHE = 'haydar-preview-pwa-' + HP_RELEASE;
 const HP_INDEX = './index.html?v=' + HP_RELEASE;
 const HP_OFFLINE = './offline.html?v=' + HP_RELEASE;
@@ -7,6 +7,7 @@ const HP_ASSETS = [
   './config.js?v=' + HP_RELEASE,
   './manifest.webmanifest?v=' + HP_RELEASE,
   HP_OFFLINE,
+  './assets/vendor/exceljs.min.js?v=' + HP_RELEASE,
   './assets/css/styles.css?v=' + HP_RELEASE,
   './hp-logo-v3-192.png?v=' + HP_RELEASE,
   './hp-logo-v3-512.png?v=' + HP_RELEASE,

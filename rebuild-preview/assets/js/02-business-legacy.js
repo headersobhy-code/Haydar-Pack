@@ -308,7 +308,7 @@
       if(ak>0) ws.addRow([o.code||'','اكلاشيه','اكلاشيه','بدون','بدون','-','-',1,ak,ak]);
     });
     ws.addRow([]); if(disc>0){ws.addRow(['الإجمالي قبل الخصم','','','','','','','','',gross]); ws.addRow(['خصم الفاتورة','','','','','','','','',disc]);} ws.addRow([disc>0?'الإجمالي بعد الخصم':'الإجمالي','','','','','','','','',net]);
-    if(mode==='invoice'){var dep=orders.reduce(function(s,o){return s+n(o.deposit)},0); ws.addRow(['العربون المسجل','','','','','','','','',dep]); ws.addRow(['الصافي المستحق','','','','','','','','',Math.max(0,net-dep)]);}
+    var dep=orders.reduce(function(s,o){return s+n(o.deposit)},0); if(dep>0) ws.addRow(['العربون المسجل','','','','','','','','',dep]); if(mode==='invoice') ws.addRow(['الصافي المستحق','','','','','','','','',Math.max(0,net-dep)]);
     ws.eachRow(function(row){row.height=Math.max(row.height||18,20); row.eachCell(setBorder);});
     [9,10].forEach(function(col){ws.getColumn(col).numFmt='#,##0.00 "ج"'});
     var out=await wb.xlsx.writeBuffer(), blob=new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), a=document.createElement('a');
