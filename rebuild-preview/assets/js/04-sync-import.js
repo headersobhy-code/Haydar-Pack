@@ -28,10 +28,10 @@
     if(backend!==value){
       backend=value;
       var status=meta();
-      status.lastCloudBackupAt='';status.lastCloudBackupAttemptAt='';status.cloudBackupError='';
+      status.lastCloudBackupAt='';status.lastUploadedDataAt='';status.lastCloudBackupAttemptAt='';status.cloudBackupError='';
       saveMeta(status);
     }
-    updatePanel();maybeDailyBackup();toastSafe(value?'تم حفظ الرابط على هذا الجهاز':'تم فصل Google Drive');
+    updatePanel();scheduleCloudBackup();toastSafe(value?'تم حفظ الرابط على هذا الجهاز':'تم فصل Google Drive');
   };
   var idb=null, mirrorTimer=null, backupTimer=null, booted=false, saveSerial=0;
   var deviceBackupInFlight=null;
@@ -102,6 +102,7 @@
     status.lastLocalSaveAt=now();
     saveMeta(status);
     scheduleMirror('business-save');
+    scheduleCloudBackup();
     setStatus('تم الحفظ على الجهاز','ok');
     return true;
   }
@@ -133,7 +134,7 @@
         status.lastLocalSaveAt=restore ? restore.date : now();
         saveMeta(status);
       });
-    }).then(function(){try{if(typeof migrate==='function')migrate();if(typeof refreshAll==='function')refreshAll()}catch(e){};return report});
+    }).then(function(){try{if(typeof migrate==='function')migrate();if(typeof refreshAll==='function')refreshAll()}catch(e){};scheduleCloudBackup();return report});
   }
   function importFile(input){
     var file=input&&input.files&&input.files[0];if(!file)return;var reader=new FileReader();
@@ -147,7 +148,7 @@
   var backupInFlight=null;
   function postCloudSnapshot(manual){
     if(backupInFlight) return backupInFlight;
-    backupInFlight=uploadSnapshot(manual).finally(function(){backupInFlight=null;updatePanel()});
+    backupInFlight=uploadSnapshot(manual).finally(function(){backupInFlight=null;updatePanel();scheduleCloudBackup()});
     updatePanel();
     return backupInFlight;
   }
@@ -172,13 +173,13 @@
   function sendSnapshot(data,token,manual,snapshotStamp){
     return new Promise(function(resolve){
       var iframe=document.createElement('iframe'),form=document.createElement('form'),name='hp_lf_'+Date.now();iframe.name=name;iframe.style.display='none';form.method='POST';form.action=backend;form.target=name;form.style.display='none';
-      var fields={dataUpdatedAt:snapshotStamp,action:'backupSnapshot',backupToken:token,data:JSON.stringify(data),appVersion:VERSION,siteVersion:SITE_VERSION,reason:manual?'manual-local-first':'daily-local-first'};
+      var fields={dataUpdatedAt:snapshotStamp,action:'backupSnapshot',backupToken:token,data:JSON.stringify(data),appVersion:VERSION,siteVersion:SITE_VERSION,reason:manual?'manual-local-first':'automatic-local-first'};
       Object.keys(fields).forEach(function(k){var t=document.createElement('textarea');t.name=k;t.value=fields[k];form.appendChild(t)});document.body.appendChild(iframe);document.body.appendChild(form);form.submit();
-      setTimeout(function(){pollBackup(token,manual).then(resolve).finally(function(){form.remove();iframe.remove()})},1800);
+      setTimeout(function(){pollBackup(token,manual,snapshotStamp).then(resolve).finally(function(){form.remove();iframe.remove()})},1800);
     });
   }
   function jsonp(action,params,timeout){return new Promise(function(resolve,reject){var cb='hpLf_'+Date.now()+'_'+Math.floor(Math.random()*99999),s=document.createElement('script'),done=false,timer;window[cb]=function(r){done=true;clean();resolve(r)};function clean(){clearTimeout(timer);try{delete window[cb]}catch(e){};if(s.parentNode)s.remove()}s.onerror=function(){if(!done){clean();reject(new Error('تعذر الاتصال'))}};var q='action='+encodeURIComponent(action)+'&callback='+encodeURIComponent(cb);Object.keys(params||{}).forEach(function(k){q+='&'+encodeURIComponent(k)+'='+encodeURIComponent(params[k])});s.src=backend+(backend.indexOf('?')>=0?'&':'?')+q+'&_='+Date.now();document.head.appendChild(s);timer=setTimeout(function(){if(!done){clean();reject(new Error('انتهت مهلة التأكيد'))}},timeout||12000)})}
-  function pollBackup(token,manual){var tries=0;function run(){tries++;return jsonp('getBackupSnapshotStatus',{backupToken:token},10000).then(function(r){if(r&&r.ok&&r.backupToken===token&&r.status==='committed'){var m=meta();m.lastCloudBackupAt=r.createdAt||now();m.cloudBackupError='';saveMeta(m);setStatus('محفوظ على الجهاز — والـBackup الخارجي ناجح','ok');if(manual)toastSafe('تم إنشاء Backup خارجي بنجاح');return true}if(tries<4)return new Promise(function(res){setTimeout(res,1200*tries)}).then(run);throw new Error((r&&r.message)||'لم يتم تأكيد الـBackup')})}return run().catch(function(e){var m=meta();m.cloudBackupError=String(e.message||e);saveMeta(m);setStatus('الداتا محفوظة على الجهاز — تعذر الـBackup الخارجي','soft');if(manual)toastSafe('الداتا محفوظة محليًا، لكن تعذر تأكيد الـBackup الخارجي');return false})}
+  function pollBackup(token,manual){var tries=0;function run(){tries++;return jsonp('getBackupSnapshotStatus',{backupToken:token},10000).then(function(r){if(r&&r.ok&&r.backupToken===token&&r.status==='committed'){var m=meta();m.lastCloudBackupAt=r.createdAt||now();m.lastUploadedDataAt=snapshotStamp;m.cloudBackupError='';saveMeta(m);updatePanel();if(manual)toastSafe('تم إنشاء Backup خارجي بنجاح');return true}if(tries<4)return new Promise(function(res){setTimeout(res,1200*tries)}).then(run);throw new Error((r&&r.message)||'لم يتم تأكيد الـBackup')})}return run().catch(function(e){var m=meta();m.cloudBackupError=String(e.message||e);saveMeta(m);updatePanel();if(manual)toastSafe('الداتا محفوظة محليًا، لكن تعذر تأكيد الـBackup الخارجي');return false})}
   function restoreLatestCloudBackup(){
     if(!backend){toastSafe('رابط Google Drive غير مضبوط');return Promise.resolve(false)}
     if(!navigator.onLine){toastSafe('لا يوجد إنترنت — لا يمكن جلب الـBackup الخارجي');return Promise.resolve(false)}
@@ -202,14 +203,21 @@
       });
     }).catch(function(e){setStatus('تعذر استرجاع الـBackup الخارجي','err');toastSafe(e.message||'فشل الاسترجاع');return false});
   }
-  function maybeDailyBackup(){
+  function scheduleCloudBackup(){
     if(!backend || !backupReady || !navigator.onLine || document.hidden || backupInFlight) return;
     clearTimeout(backupTimer);
     var status=meta();
     var lastSuccess=Date.parse(status.lastCloudBackupAt)||0;
     var lastAttempt=Date.parse(status.lastCloudBackupAttemptAt)||0;
-    if(Date.now()-lastSuccess<BACKUP_INTERVAL || Date.now()-lastAttempt<60000) return;
-    backupTimer=setTimeout(function(){postCloudSnapshot(false)},2500);
+    var data=cleanData(window.DB||{});
+    if(!hasBackupData(data)||!validate(data).ok)return;
+    var dataStamp=Date.parse(status.lastLocalSaveAt||status.firstSnapshotAt)||0;
+    var uploadedStamp=Date.parse(status.lastUploadedDataAt)||0;
+    if(lastSuccess && dataStamp<=uploadedStamp)return;
+    var retryDelay=status.cloudBackupError ? Math.max(0,60000-(Date.now()-lastAttempt)) : 0;
+    backupTimer=setTimeout(function(){
+      if(navigator.onLine && !document.hidden)postCloudSnapshot(false);
+    },Math.max(5000,retryDelay));
   }
   var backupReady=false;
   setInterval(maintainBackups,60000);
@@ -225,7 +233,7 @@
     else if(!navigator.onLine) cloudStatus+=' رفع Google مؤجل حتى يرجع الاتصال.';
     else if(backupInFlight) cloudStatus+=' جارٍ رفع النسخة وانتظار التأكيد.';
     else if(status.cloudBackupError) cloudStatus+=' تعذر تأكيد الرفع: '+status.cloudBackupError;
-    else cloudStatus+=' النسخ اليومي مفعّل عند فتح البرنامج وتوفر الإنترنت.';
+    else cloudStatus+=' التغييرات بتترفع تلقائيًا عند توفر الإنترنت والبرنامج مفتوح.';
     show('backup-status',cloudStatus);
     ['backup-cloud-upload','backup-cloud-restore'].forEach(function(id){
       var button=$(id);
@@ -249,7 +257,7 @@
     if(!backupReady || document.hidden) return;
     var last=Date.parse(meta().lastDailyDeviceBackupAt)||0;
     if(Date.now()-last>=BACKUP_INTERVAL)deviceBackup(false);
-    maybeDailyBackup();
+    scheduleCloudBackup();
     updatePanel();
   }
   function restoreDeviceBackup(){

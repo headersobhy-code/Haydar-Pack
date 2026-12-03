@@ -321,9 +321,19 @@ function openOrderForm(id){
   ['o-name','o-handle','o-print','o-size','o-notes'].forEach(function(x){g(x).value=''}) ; if(g('o-color')) g('o-color').value='ابيض'; ['o-qty','o-price','o-ak','o-deposit'].forEach(function(x){g(x).value=''});
   g('o-client').value=''; g('o-factory').value=''; g('o-status').value='تحت التنفيذ'; g('o-date').value=todayStr(); g('o-edit-id').value=''; g('o-code').value=nextOrderCode(g('o-date').value); g('order-drawer-title').textContent='أوردر جديد'; clearDesignImage();
   if(id){ var o=DB.orders.find(function(x){return x.id===id}); if(o){ g('o-edit-id').value=o.id; g('o-code').value=o.code||''; g('o-date').value=o.date||todayStr(); g('o-name').value=o.name||''; g('o-client').value=o.clientId||''; g('o-factory').value=o.factoryId||''; g('o-status').value=o.status||'تحت التنفيذ'; g('o-type').value=o.type||'يد داخلية'; g('o-color').value=o.color||''; g('o-handle').value=o.handle||''; g('o-print').value=o.print||''; g('o-size').value=o.size||''; g('o-qty').value=o.qty||''; g('o-price').value=o.price||''; g('o-ak').value=o.aklashe||''; g('o-deposit').value=o.deposit||''; g('o-notes').value=o.notes||''; currentDesignImage=o.designImage||null; if(currentDesignImage&&currentDesignImage.data){ var img=g('o-design-preview'); img.src=currentDesignImage.data; img.classList.remove('hide'); } g('order-drawer-title').textContent='تعديل الأوردر'; } }
+  var factoryOrder=(DB.orders||[]).find(function(order){return order.id===id});
+  g('o-fqty').value=factoryOrder ? factoryOrder.fQty||'' : '';
+  g('o-fprice').value=factoryOrder ? factoryOrder.fPrice||'' : '';
+  g('o-fak').value=factoryOrder ? factoryOrder.fAk||'' : '';
   calcOTotal(); openDrawer('dr-order');
 }
 function saveOrder(){ var cid=g('o-client').value, fid=g('o-factory').value; if(!cid){toast('اختر العميل');return} if(!fid){toast('اختر المصنع');return} var id=g('o-edit-id').value; var patch={ code:g('o-code').value||nextOrderCode(), name:g('o-name').value.trim(), clientId:cid, factoryId:fid, status:g('o-status').value, type:g('o-type').value, color:g('o-color').value, handle:g('o-handle').value, print:g('o-print').value, size:g('o-size').value, qty:num(g('o-qty').value), price:num(g('o-price').value), aklashe:num(g('o-ak').value), deposit:num(g('o-deposit')?g('o-deposit').value:0), date:g('o-date').value||todayStr(), notes:g('o-notes').value, designImage:currentDesignImage||null };
+  var factoryInputs={'o-fqty':'fQty','o-fprice':'fPrice','o-fak':'fAk'};
+  for(var field in factoryInputs){
+    var input=g(field);
+    if(!input.reportValidity())return;
+    patch[factoryInputs[field]]=num(input.value);
+  }
   if(patch.status==='تم التوصيل للعميل') patch.deliveredAt=patch.deliveredAt||todayStr();
   if(id){ var o=DB.orders.find(function(x){return x.id===id}); Object.assign(o,patch); toast('تم تعديل الأوردر'); }
   else { DB.orders.push(Object.assign({id:uid(),fQty:0,fPrice:0,fAk:0,archived:false,archivedAt:''},patch)); toast('تم حفظ الأوردر'); }
