@@ -28,7 +28,7 @@
     if(backend!==value){
       backend=value;
       var status=meta();
-      status.lastCloudBackupAt='';status.lastUploadedDataAt='';status.lastCloudBackupAttemptAt='';status.cloudBackupError='';
+      status.lastCloudBackupAt='';status.lastUploadedDataAt='';status.pendingBackupToken='';status.pendingBackupStamp='';status.lastCloudBackupAttemptAt='';status.cloudBackupError='';
       saveMeta(status);
     }
     updatePanel();scheduleCloudBackup();toastSafe(value?'تم حفظ الرابط على هذا الجهاز':'تم فصل Google Drive');
@@ -160,7 +160,11 @@
     var token='lf_'+Array.from(bytes, function(b){return b.toString(16).padStart(2,'0')}).join('');
     var m=meta();m.lastCloudBackupAttemptAt=now();m.cloudBackupError='';saveMeta(m);
     var snapshotStamp=m.lastLocalSaveAt || m.firstSnapshotAt || now();
-    if(!m.firstSnapshotAt){m.firstSnapshotAt=snapshotStamp;saveMeta(m)}
+    if(!m.firstSnapshotAt)m.firstSnapshotAt=snapshotStamp;
+    if(m.pendingBackupStamp===snapshotStamp && m.pendingBackupToken)token=m.pendingBackupToken;
+    m.pendingBackupStamp=snapshotStamp;
+    m.pendingBackupToken=token;
+    saveMeta(m);
     return jsonp('health',{},12000).then(function(service){
       if(!service || service.service!=='haydar-upload-only' || !service.ok) throw new Error('رابط Google لا يشغّل إصدار الرفع المخصص للنسخ الاحتياطي');
       return sendSnapshot(data,token,manual,snapshotStamp);
@@ -170,16 +174,50 @@
       return false;
     });
   }
-  function sendSnapshot(data,token,manual,snapshotStamp){
-    return new Promise(function(resolve){
+  async function sendSnapshot(data,token,manual,snapshotStamp){
+    var fields={dataUpdatedAt:snapshotStamp,action:'backupSnapshot',backupToken:token,
+      data:JSON.stringify(data),appVersion:VERSION,siteVersion:SITE_VERSION,
+      reason:manual?'manual-local-first':'automatic-local-first'};
+    var receipt;
+    try{
+      var response=await fetch(backend,{method:'POST',body:new URLSearchParams(fields),signal:AbortSignal.timeout(25000)});
+      receipt=await response.json();
+    }catch(error){
+      // Apps Script redirects can block reading the response on some browsers.
+      receipt=await sendSnapshotWithForm(fields,token);
+    }
+    if(receipt.status==='busy')throw new Error('حد الرفع الساعي ممتلئ. سيعاد الرفع تلقائيًا.');
+    if(!receipt.ok || receipt.backupToken!==token || receipt.status!=='committed'){
+      throw new Error(receipt.message||'تعذر حفظ النسخة على Google');
+    }
+    var status=meta();
+    status.lastCloudBackupAt=receipt.createdAt||now();
+    status.lastUploadedDataAt=snapshotStamp;
+    status.pendingBackupToken='';
+    status.pendingBackupStamp='';
+    status.cloudBackupError='';
+    saveMeta(status);
+    if(manual)toastSafe('تم تأكيد حفظ النسخة على Google');
+    return true;
+  }
+  function sendSnapshotWithForm(fields,token){
+    return new Promise(function(resolve,reject){
       var iframe=document.createElement('iframe'),form=document.createElement('form'),name='hp_lf_'+Date.now();iframe.name=name;iframe.style.display='none';form.method='POST';form.action=backend;form.target=name;form.style.display='none';
-      var fields={dataUpdatedAt:snapshotStamp,action:'backupSnapshot',backupToken:token,data:JSON.stringify(data),appVersion:VERSION,siteVersion:SITE_VERSION,reason:manual?'manual-local-first':'automatic-local-first'};
       Object.keys(fields).forEach(function(k){var t=document.createElement('textarea');t.name=k;t.value=fields[k];form.appendChild(t)});document.body.appendChild(iframe);document.body.appendChild(form);form.submit();
-      setTimeout(function(){pollBackup(token,manual,snapshotStamp).then(resolve).finally(function(){form.remove();iframe.remove()})},1800);
+      setTimeout(function(){pollBackup(token).then(resolve,reject).finally(function(){form.remove();iframe.remove()})},1800);
     });
   }
   function jsonp(action,params,timeout){return new Promise(function(resolve,reject){var cb='hpLf_'+Date.now()+'_'+Math.floor(Math.random()*99999),s=document.createElement('script'),done=false,timer;window[cb]=function(r){done=true;clean();resolve(r)};function clean(){clearTimeout(timer);try{delete window[cb]}catch(e){};if(s.parentNode)s.remove()}s.onerror=function(){if(!done){clean();reject(new Error('تعذر الاتصال'))}};var q='action='+encodeURIComponent(action)+'&callback='+encodeURIComponent(cb);Object.keys(params||{}).forEach(function(k){q+='&'+encodeURIComponent(k)+'='+encodeURIComponent(params[k])});s.src=backend+(backend.indexOf('?')>=0?'&':'?')+q+'&_='+Date.now();document.head.appendChild(s);timer=setTimeout(function(){if(!done){clean();reject(new Error('انتهت مهلة التأكيد'))}},timeout||12000)})}
-  function pollBackup(token,manual,snapshotStamp){var tries=0;function run(){tries++;return jsonp('getBackupSnapshotStatus',{backupToken:token},10000).then(function(r){if(r&&r.ok&&r.backupToken===token&&r.status==='committed'){var m=meta();m.lastCloudBackupAt=r.createdAt||now();m.lastUploadedDataAt=snapshotStamp;m.cloudBackupError='';saveMeta(m);updatePanel();if(manual)toastSafe('تم إنشاء Backup خارجي بنجاح');return true}if(tries<4)return new Promise(function(res){setTimeout(res,1200*tries)}).then(run);throw new Error((r&&r.message)||'لم يتم تأكيد الـBackup')})}return run().catch(function(e){var m=meta();m.cloudBackupError=String(e.message||e);saveMeta(m);updatePanel();if(manual)toastSafe('الداتا محفوظة محليًا، لكن تعذر تأكيد الـBackup الخارجي');return false})}
+  async function pollBackup(token){
+    for(var attempt=0;attempt<8;attempt++){
+      try{
+        var receipt=await jsonp('getBackupSnapshotStatus',{backupToken:token},10000);
+        if(receipt && receipt.ok && receipt.backupToken===token && receipt.status==='committed')return receipt;
+      }catch(error){}
+      await new Promise(function(resolve){setTimeout(resolve,3000)});
+    }
+    throw new Error('لم يصل تأكيد Google بعد. سيعاد الرفع تلقائيًا.');
+  }
   function restoreLatestCloudBackup(){
     if(!backend){toastSafe('رابط Google Drive غير مضبوط');return Promise.resolve(false)}
     if(!navigator.onLine){toastSafe('لا يوجد إنترنت — لا يمكن جلب الـBackup الخارجي');return Promise.resolve(false)}

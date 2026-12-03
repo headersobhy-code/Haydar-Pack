@@ -226,7 +226,7 @@ function styleHeaderCell(cell,fill){ cell.font={bold:true,color:{argb:'FFFFFFFF'
 function styleNormalCell(cell){ cell.alignment={horizontal:'center',vertical:'middle',wrapText:true}; cell.border={top:{style:'thin',color:{argb:'FFE5E7EB'}},left:{style:'thin',color:{argb:'FFE5E7EB'}},right:{style:'thin',color:{argb:'FFE5E7EB'}},bottom:{style:'thin',color:{argb:'FFE5E7EB'}}}; }
 function fmtMoneyCell(cell){ cell.numFmt='#,##0.00'; }
 function downloadBlob(blob,fileName){ var url=URL.createObjectURL(blob); var a=document.createElement('a'); a.href=url; a.download=fileName; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){URL.revokeObjectURL(url)},1200); }
-async function saveExcelJSWorkbook(workbook,fileName){ var buffer=await workbook.xlsx.writeBuffer(); var blob=new Blob([buffer],{type:EXCEL_MIME}); downloadBlob(blob,fileName); if(accessToken&&DB.settings&&DB.settings.autoSync) uploadBlobToDrive(blob,fileName,EXCEL_MIME); return blob; }
+async function saveExcelJSWorkbook(workbook,fileName){ var buffer=await workbook.xlsx.writeBuffer(); var blob=new Blob([buffer],{type:EXCEL_MIME}); downloadBlob(blob,fileName); return blob; }
 function orderRowTemplate(o){ var c=DB.clients.find(function(x){return x.id===o.clientId})||{name:''}; var f=DB.factories.find(function(x){return x.id===o.factoryId})||{name:''}; return [o.code,o.date,o.name,c.name,f.name,o.status,o.type,o.color,o.handle,o.print,o.size,num(o.qty),billQty(o),num(o.price),num(o.aklashe),num(o.deposit),clientTotalForOrder(o),Math.max(0,clientTotalForOrder(o)-num(o.deposit)),num(o.fPrice),num(o.fAk),factoryTotalForOrder(o),profitForOrder(o),o.notes||'']; }
 function writeDashboard(ws){
   var t=periodTotals('month',curMonth());
