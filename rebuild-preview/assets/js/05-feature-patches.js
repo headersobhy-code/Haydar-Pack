@@ -235,8 +235,8 @@
     try{if(byId('dr-order-detail')&&byId('dr-order-detail').classList.contains('open')){closeDrawer('dr-order-detail')}}catch(e){}
   };
   var oldSaveOrder=window.saveOrder;
-  window.saveOrder=function(){
-    if(typeof oldSaveOrder==='function') oldSaveOrder.apply(this,arguments);
+  window.saveOrder=async function(){
+    if(typeof oldSaveOrder==='function' && await oldSaveOrder.apply(this,arguments)===false)return false;
     var changed=false; arr('orders').forEach(function(o){ if(markDeliveredArchived(o)) changed=true; });
     if(changed){try{save()}catch(e){} try{refreshAll()}catch(e){}}
   };

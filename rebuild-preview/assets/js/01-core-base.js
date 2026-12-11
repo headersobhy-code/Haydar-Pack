@@ -422,16 +422,20 @@ function openOrderForm(id){
   if(id){ var o=DB.orders.find(function(x){return x.id===id}); if(o){ splitOldSizeToFields(o); g('o-edit-id').value=o.id; g('o-code').value=o.code||''; g('o-date').value=o.date||todayStr(); g('o-name').value=o.name||''; g('o-client').value=o.clientId||''; g('o-factory').value=o.factoryId||''; g('o-status').value=normalizeStatus(o.status); g('o-type').value=o.type||'يد داخلية'; g('o-color').value=o.color||''; g('o-handle').value=o.handle||''; g('o-print').value=o.print||''; if(g('o-width')) g('o-width').value=o.width||''; if(g('o-height')) g('o-height').value=o.height||''; if(g('o-size')) g('o-size').value=o.size||makeSizeText(o); g('o-qty').value=o.qty||''; g('o-price').value=o.price||''; g('o-ak').value=o.aklashe||''; g('o-deposit').value=o.deposit||''; g('o-notes').value=o.notes||''; currentDesignImage=o.designImage||null; if(currentDesignImage&&currentDesignImage.data&&g('o-design-preview')){ g('o-design-preview').src=currentDesignImage.data; g('o-design-preview').classList.remove('hide'); } g('order-drawer-title').textContent='تعديل الأوردر'; }}
   calcOTotal(); openDrawer('dr-order');
 }
-function saveOrder(){
+async function saveOrder(){
   var cid=g('o-client').value, fid=g('o-factory').value; if(!cid){toast('اختر العميل');return} if(!fid){toast('اختر المصنع');return}
   var id=g('o-edit-id').value, orderDate=g('o-date').value||todayStr();
   var width=(g('o-width')?g('o-width').value.trim():''); var height=(g('o-height')?g('o-height').value.trim():''); var size=(width||height)?((width||'')+' × '+(height||'')):(g('o-size')?g('o-size').value:'');
   var patch={ code:g('o-code').value||nextOrderCode(orderDate), name:g('o-name').value.trim(), clientId:cid, factoryId:fid, status:normalizeStatus(g('o-status').value), type:g('o-type').value, color:g('o-color').value, handle:g('o-handle').value, print:g('o-print').value, width:width, height:height, size:size, qty:num(g('o-qty').value), price:num(g('o-price').value), aklashe:num(g('o-ak').value), deposit:num(g('o-deposit')?g('o-deposit').value:0), date:orderDate, notes:g('o-notes').value, designImage:currentDesignImage||null };
   if(patch.status==='تم التوصيل للعميل') patch.deliveredAt=todayStr();
-  var isEdit=!!id;
-  if(isEdit){ var o=DB.orders.find(function(x){return x.id===id}); if(!o)return; Object.assign(o,patch); }
-  else { DB.orders.push(Object.assign({id:uid(),fQty:0,fPrice:0,fAk:0,archived:false,archivedAt:''},patch)); }
-  save();
+  var isEdit=!!id, previous, order;
+  if(isEdit){ var o=DB.orders.find(function(x){return x.id===id}); if(!o)return; previous=Object.assign({},o); order=o; Object.assign(o,patch); }
+  else { order=Object.assign({id:uid(),fQty:0,fPrice:0,fAk:0,archived:false,archivedAt:''},patch); DB.orders.push(order); }
+  if(!await save()){
+    if(previous)DB.orders[DB.orders.indexOf(order)]=previous;
+    else DB.orders.splice(DB.orders.indexOf(order),1);
+    return false;
+  }
   closeDrawer('dr-order'); refreshAll(); toast(isEdit?'تم تعديل الأوردر':'تم حفظ الأوردر');
 }
 function orderCard(o){
@@ -819,17 +823,17 @@ function openOrderDetail(id){
   };
 
   var prevSaveOrderV5=saveOrder;
-  saveOrder=function(){
+  saveOrder=async function(){
     ensureColorCountField();
     var oldId=g('o-edit-id')?g('o-edit-id').value:'';
     var oldCode=g('o-code')?g('o-code').value:'';
     var cc=g('o-color-count')?g('o-color-count').value:'1';
-    prevSaveOrderV5();
+    if(await prevSaveOrderV5()===false)return false;
     if(g('dr-order') && g('dr-order').classList.contains('open')) return;
     var o=null;
     if(oldId) o=(DB.orders||[]).find(function(x){return x.id===oldId});
     if(!o && oldCode) o=(DB.orders||[]).slice().reverse().find(function(x){return x.code===oldCode});
-    if(o){ o.colorCount=cc||'1'; save(true); refreshAll(); }
+    if(o){ o.colorCount=cc||'1'; await save(true); refreshAll(); }
   };
 
   var prevOpenOrderDetailV5=openOrderDetail;
@@ -1077,12 +1081,12 @@ function openOrderDetail(id){
   var oldOpenOrderFormV6=openOrderForm;
   openOrderForm=function(id){ oldOpenOrderFormV6(id); ensureFaceField(); var el=$id('o-face'); var o=id?getOrder(id):null; if(el) el.value=o?orderFace(o):'وجه واحد'; };
   var oldSaveOrderV6=saveOrder;
-  saveOrder=function(){
+  saveOrder=async function(){
     ensureFaceField(); if($id('o-edit-id') && !$id('o-edit-id').value) updateOrderCodeForDate(); var oldId=$id('o-edit-id')?$id('o-edit-id').value:''; var oldCode=$id('o-code')?$id('o-code').value:''; var face=$id('o-face')?$id('o-face').value:'وجه واحد'; var oldStatus='', existing=oldId?getOrder(oldId):null; if(existing) oldStatus=existing.status||'';
-    oldSaveOrderV6();
+    if(await oldSaveOrderV6()===false)return false;
     if($id('dr-order') && $id('dr-order').classList.contains('open')) return;
     var o=oldId?getOrder(oldId):null; if(!o && oldCode) o=(DB.orders||[]).slice().reverse().find(function(x){return x.code===oldCode});
-    if(o){ var isNew=!oldId; o.face=face||'وجه واحد'; normalizeOrderForWriteV6(o); addStep(o,isNew?'created':'updated',isNew?'تسجيل الأوردر':'تعديل الأوردر'); if(oldStatus && oldStatus!==o.status) addStep(o,'status_change','تغيير الحالة إلى '+o.status); save(true); refreshAll(); }
+    if(o){ var isNew=!oldId; o.face=face||'وجه واحد'; normalizeOrderForWriteV6(o); addStep(o,isNew?'created':'updated',isNew?'تسجيل الأوردر':'تعديل الأوردر'); if(oldStatus && oldStatus!==o.status) addStep(o,'status_change','تغيير الحالة إلى '+o.status); await save(true); refreshAll(); }
   };
   var oldSaveClientV6=saveClient;
   saveClient=function(){ oldSaveClientV6(); ensureEntityCodes(); save(true); renderClients(); };
@@ -1499,18 +1503,6 @@ function openOrderDetail(id){
 })();
 
 
-/* V37: legacy boot disabled to prevent old Google download from overwriting local unsynced changes. */
-(function(){
-  try{
-    var d=HPPreviewStorage.getItem('hayder_bags_app');
-    if(d) DB=JSON.parse(d);
-    if(typeof migrate==='function')migrate();
-    if(typeof reduceDBForStorage==='function')reduceDBForStorage();
-    HPPreviewStorage.setItem('hayder_bags_app',JSON.stringify(DB));
-    if(typeof refreshAll==='function')refreshAll();
-  }catch(e){console.error(e)}
-  try{var c=document.getElementById('cloud-loading-cover');if(c)c.classList.add('hide')}catch(e){}
-})();
 window.HP_V37_LEGACY_BOOT_DISABLED=true;
 
 

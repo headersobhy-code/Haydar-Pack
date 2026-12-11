@@ -222,21 +222,28 @@
     closeIf('dr-client-detail');window.openPaymentForm(payment.clientId,payment.id);
   };
 
-  window.savePayment=function(){
+  window.savePayment=async function(){
     ensurePaymentForm();
     var amount=n($('pay-amt')&&$('pay-amt').value),clientId=String($('pay-cid')&&$('pay-cid').value||''),paymentId=String($('pay-edit-id')&&$('pay-edit-id').value||'');
     if(!(amount>0)){toastSafe('أدخل مبلغ دفعة صحيح أكبر من صفر');return}
     if(!getClient(clientId)){toastSafe('العميل غير موجود');return}
     var receipt=window.lastReceiptPreview&&window.lastReceiptPreview.payment?clone(window.lastReceiptPreview.payment):null;
     var values={clientId:clientId,amount:amount,date:($('pay-date')&&$('pay-date').value)||today(),note:(($('pay-note')&&$('pay-note').value)||'').trim(),receipt:receipt,updatedAt:now()};
+    var previous, payment;
     if(paymentId){
-      var payment=getPayment(paymentId);if(!payment){toastSafe('الدفعة غير موجودة');return}
-      Object.assign(payment,values);toastSafe('تم تعديل الدفعة وإعادة حساب الرصيد');
+      payment=getPayment(paymentId);if(!payment){toastSafe('الدفعة غير موجودة');return}
+      previous=Object.assign({},payment);Object.assign(payment,values);
     }else{
-      ensureArr('payments').push(Object.assign({id:(typeof uid==='function'?uid():('pay_'+Date.now())),createdAt:now()},values));toastSafe('تم تسجيل الدفعة');
+      payment=Object.assign({id:(typeof uid==='function'?uid():('pay_'+Date.now())),createdAt:now()},values);
+      ensureArr('payments').push(payment);
     }
-    try{if(window.HP_V39_GUARD&&typeof HP_V39_GUARD.saveSafeSnapshot==='function')HP_V39_GUARD.saveSafeSnapshot(paymentId?'before-payment-edit':'before-payment-add')}catch(e){}
-    try{if(typeof save==='function')save()}catch(e){try{HPPreviewStorage.setItem('hayder_bags_app',JSON.stringify(DB))}catch(_){}}
+    if(!await save()){
+      var entries=ensureArr('payments'), index=entries.indexOf(payment);
+      if(previous)entries[index]=previous;
+      else entries.splice(index,1);
+      return;
+    }
+    toastSafe(paymentId?'تم تعديل الدفعة وإعادة حساب الرصيد':'تم تسجيل الدفعة');
     closeIf('dr-payment');if($('pay-edit-id'))$('pay-edit-id').value='';
     try{if(typeof refreshAll==='function')refreshAll();else window.renderClients()}catch(e){}
     setTimeout(function(){window.openClientDetail(clientId)},120);

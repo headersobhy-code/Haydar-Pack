@@ -13,7 +13,6 @@
   var CURRENT_KEY='current';
   var META_KEY='hayder_pack_local_first_meta_v1';
   var BACKUP_INTERVAL=24*60*60*1000;
-  var SAVE_DELAY=80;
   var MAX_SNAPSHOTS=10;
   var endpointKey='haydar_backup_endpoint';
   var backend=readJSON(endpointKey,window.HP_BACKUP_DEFAULT_URL || '');
@@ -33,8 +32,8 @@
     }
     updatePanel();scheduleCloudBackup();toastSafe(value?'تم حفظ الرابط على هذا الجهاز':'تم فصل Google Drive');
   };
-  var idb=null, mirrorTimer=null, backupTimer=null, booted=false, saveSerial=0;
-  var deviceBackupInFlight=null;
+  var idb=null, backupTimer=null, booted=false, saveSerial=0;
+  var lastWriteStamp=0, deviceBackupInFlight=null, localWriteError=false, pendingLocalWrites=0, sessionMeta=null;
   window.HP_MUTATION_SYNC=true;
   window.HP_LOCAL_FIRST=true;
 
@@ -64,8 +63,8 @@
       return ['شريف','كوركت بلاست','القناطر'].indexOf(factory.name)<0 || !!factory.phone || Number(factory.debt)!==0;
     });
   }
-  function meta(){return readJSON(META_KEY,{version:VERSION,lastLocalSaveAt:'',lastDeviceBackupAt:'',lastCloudBackupAt:'',lastCloudBackupAttemptAt:'',cloudBackupError:''})}
-  function saveMeta(m){m.version=VERSION;writeJSON(META_KEY,m)}
+  function meta(){return sessionMeta || readJSON(META_KEY,{version:VERSION,lastLocalSaveAt:'',lastDeviceBackupAt:'',lastCloudBackupAt:'',lastCloudBackupAttemptAt:'',cloudBackupError:''})}
+  function saveMeta(m){m.version=VERSION;sessionMeta=m;writeJSON(META_KEY,m)}
   function openIDB(){
     if(idb)return Promise.resolve(idb);
     return new Promise(function(resolve,reject){
@@ -77,34 +76,55 @@
     });
   }
   function idbGet(store,key){return openIDB().then(function(d){return new Promise(function(resolve,reject){var r=d.transaction(store,'readonly').objectStore(store).get(key);r.onsuccess=function(){resolve(r.result||null)};r.onerror=function(){reject(r.error)}})})}
-  function idbPut(store,value){return openIDB().then(function(d){return new Promise(function(resolve,reject){var tx=d.transaction(store,'readwrite');tx.objectStore(store).put(value);tx.oncomplete=function(){resolve(value)};tx.onerror=function(){reject(tx.error)}})})}
+  function idbPut(store,value){return openIDB().then(function(d){return new Promise(function(resolve,reject){var tx=d.transaction(store,'readwrite');tx.objectStore(store).put(value);tx.oncomplete=function(){resolve(value)};tx.onabort=tx.onerror=function(){reject(tx.error||new Error('تعذر حفظ البيانات على الجهاز'))}})})}
   function idbAll(store){return openIDB().then(function(d){return new Promise(function(resolve,reject){var r=d.transaction(store,'readonly').objectStore(store).getAll();r.onsuccess=function(){resolve(r.result||[])};r.onerror=function(){reject(r.error)}})})}
   function idbDelete(store,key){return openIDB().then(function(d){return new Promise(function(resolve,reject){var tx=d.transaction(store,'readwrite');tx.objectStore(store).delete(key);tx.oncomplete=function(){resolve()};tx.onerror=function(){reject(tx.error)}})})}
   function setStatus(msg,state){
-    updatePanel();
     if(typeof setSyncState==='function') setSyncState(state||'ok',msg);
+    updatePanel();
   }
-  function persistMirror(reason,makeSnapshot){
-    var serial=++saveSerial, data=cleanData(window.DB||{}), stamp=now();
-
-    return idbPut(STATE_STORE,{key:CURRENT_KEY,version:VERSION,updatedAt:stamp,serial:serial,reason:reason||'save',counts:counts(data),data:data}).then(function(){
-      if(makeSnapshot)return createLocalSnapshot(reason||'manual');
-    }).then(function(){setStatus('محفوظ فورًا على هذا الجهاز','ok');return true}).catch(function(error){console.error(error);setStatus('محفوظ في كاش الجهاز — تعذر تحديث التخزين الدائم','err');return false});
+  function stateRecord(data,reason,stamp){
+    return {key:CURRENT_KEY,version:VERSION,updatedAt:stamp,dataUpdatedAt:stamp,
+      serial:++saveSerial,reason:reason,counts:counts(data),data:data};
   }
-  function scheduleMirror(reason){clearTimeout(mirrorTimer);mirrorTimer=setTimeout(function(){persistMirror(reason||'save',false)},SAVE_DELAY)}
   function localSave(){
-    if(typeof reduceDBForStorage==='function') reduceDBForStorage();
-    if(!writeJSON(LOCAL_KEY,window.DB||{})){
-      toastSafe('تعذر الحفظ على الجهاز. راجع مساحة المتصفح.');
-      return false;
+    if(!backupReady){toastSafe('انتظر اكتمال فتح بيانات الجهاز');return false}
+    try{if(typeof reduceDBForStorage==='function')reduceDBForStorage()}catch(error){console.warn(error)}
+    var data=cleanData(window.DB||{});
+    lastWriteStamp=Math.max(Date.now(),lastWriteStamp+1,(Date.parse(meta().lastLocalSaveAt)||0)+1);
+    var stamp=new Date(lastWriteStamp).toISOString();
+    var record=stateRecord(data,'business-save',stamp);
+    var cached=writeJSON(LOCAL_KEY,data);
+    if(cached){
+      var cacheStatus=meta();
+      cacheStatus.lastLocalSaveAt=stamp;
+      saveMeta(cacheStatus);
     }
-    var status=meta();
-    status.lastLocalSaveAt=now();
-    saveMeta(status);
-    scheduleMirror('business-save');
-    scheduleCloudBackup();
-    setStatus('تم الحفظ على الجهاز','ok');
-    return true;
+    pendingLocalWrites++;
+    return idbPut(STATE_STORE,record).then(function(){
+      if(record.serial===saveSerial && !cached){
+        try{HPPreviewStorage.removeItem(LOCAL_KEY)}catch(error){}
+      }
+      return true;
+    }).catch(function(error){
+      console.error(error);
+      return cached;
+    }).then(function(saved){
+      pendingLocalWrites--;
+      if(record.serial!==saveSerial)return saved;
+      localWriteError=!saved;
+      if(!saved){
+        setStatus('تعذر حفظ آخر تعديل على الجهاز','err');
+        toastSafe('آخر تعديل لم يُحفظ. راجع مساحة تخزين التطبيق وحاول تاني.');
+        return false;
+      }
+      var status=meta();
+      status.lastLocalSaveAt=stamp;
+      saveMeta(status);
+      setStatus('تم الحفظ على الجهاز','ok');
+      scheduleCloudBackup();
+      return true;
+    });
   }
   function createLocalSnapshot(reason){
     var data=cleanData(window.DB||{}), stamp=now(), rec={id:'snap_'+Date.now()+'_'+Math.random().toString(36).slice(2,8),createdAt:stamp,reason:reason||'manual',version:VERSION,counts:counts(data),data:data};
@@ -120,18 +140,24 @@
   }
   function applyData(data,reason,restore){
     var report=validate(data);if(!report.ok)throw new Error('تم رفض الملف: '+report.errors.slice(0,4).join(' — '));
+    if(pendingLocalWrites)throw new Error('انتظر اكتمال الحفظ المحلي');
+    var previousSerial=saveSerial;
     return createLocalSnapshot('before-'+reason).then(function(){
+      if(previousSerial!==saveSerial)throw new Error('تغيرت بيانات الجهاز أثناء تجهيز الاسترجاع');
       if(restore && (restore.oldStamp!==meta().lastLocalSaveAt || restore.oldData!==JSON.stringify(window.DB))) throw new Error('تغيرت بيانات الجهاز أثناء الاسترجاع');
       var incoming=cleanData(data);
       var stamp=now();
-      return idbPut(STATE_STORE,{key:CURRENT_KEY,version:VERSION,updatedAt:stamp,serial:++saveSerial,reason:reason,counts:counts(incoming),data:incoming}).then(function(){
+      var record=stateRecord(incoming,reason,stamp);
+      record.dataUpdatedAt=restore ? restore.date : stamp;
+      return idbPut(STATE_STORE,record).then(function(){
         if(!writeJSON(LOCAL_KEY,incoming)){
           try{HPPreviewStorage.removeItem(LOCAL_KEY)}catch(e){}
         }
         window.DB=incoming;
         DB=incoming;
         var status=meta();
-        status.lastLocalSaveAt=restore ? restore.date : now();
+        status.lastLocalSaveAt=record.dataUpdatedAt;
+        localWriteError=false;
         saveMeta(status);
       });
     }).then(function(){try{if(typeof migrate==='function')migrate();if(typeof refreshAll==='function')refreshAll()}catch(e){};scheduleCloudBackup();return report});
@@ -148,6 +174,10 @@
   var backupInFlight=null;
   function postCloudSnapshot(manual){
     if(backupInFlight) return backupInFlight;
+    if(!backupReady || pendingLocalWrites || localWriteError){
+      if(manual)toastSafe('احفظ التعديلات على الجهاز أولًا');
+      return Promise.resolve(false);
+    }
     backupInFlight=uploadSnapshot(manual).finally(function(){backupInFlight=null;updatePanel();scheduleCloudBackup()});
     updatePanel();
     return backupInFlight;
@@ -242,7 +272,7 @@
     }).catch(function(e){setStatus('تعذر استرجاع الـBackup الخارجي','err');toastSafe(e.message||'فشل الاسترجاع');return false});
   }
   function scheduleCloudBackup(){
-    if(!backend || !backupReady || !navigator.onLine || document.hidden || backupInFlight) return;
+    if(!backend || !backupReady || pendingLocalWrites || localWriteError || !navigator.onLine || document.hidden || backupInFlight) return;
     clearTimeout(backupTimer);
     var status=meta();
     var lastSuccess=Date.parse(status.lastCloudBackupAt)||0;
@@ -266,7 +296,7 @@
     show('backup-local-save',time(status.lastLocalSaveAt));
     show('backup-device-copy',time(status.lastSnapshotAt));
     show('backup-cloud-copy',time(status.lastCloudBackupAt));
-    var cloudStatus='الحفظ على الجهاز يعمل بدون إنترنت.';
+    var cloudStatus=localWriteError?'آخر تعديل لم يُحفظ على الجهاز.':'الحفظ على الجهاز يعمل بدون إنترنت.';
     if(!backend) cloudStatus+=' Google Drive غير مربوط بهذه النسخة.';
     else if(!navigator.onLine) cloudStatus+=' رفع Google مؤجل حتى يرجع الاتصال.';
     else if(backupInFlight) cloudStatus+=' جارٍ رفع النسخة وانتظار التأكيد.';
@@ -274,7 +304,7 @@
     else cloudStatus+=' التغييرات بتترفع تلقائيًا عند توفر الإنترنت والبرنامج مفتوح.';
     show('backup-status',cloudStatus);
     var indicator=$('sync-dot');
-    if(indicator)indicator.className='sync-dot '+(status.cloudBackupError?'err':status.lastCloudBackupAt?'ok':'');
+    if(indicator)indicator.className='sync-dot '+(localWriteError||status.cloudBackupError?'err':status.lastCloudBackupAt?'ok':'');
     ['backup-cloud-upload','backup-cloud-restore'].forEach(function(id){
       var button=$(id);
       if(button)button.disabled=!backend||!navigator.onLine||!!backupInFlight;
@@ -314,17 +344,32 @@
     }).catch(function(e){toastSafe(e.message||'تعذر استرجاع النسخة');return false});
   }
   function boot(){
-    if(booted)return;booted=true;
+    if(booted)return;
+    booted=true;
     var cache=readJSON(LOCAL_KEY,null);
-    openIDB().then(function(){return idbGet(STATE_STORE,CURRENT_KEY)}).then(function(rec){
-      var chosen=rec&&rec.data?cleanData(rec.data):(cache?cleanData(cache):cleanData(window.DB||{}));
-      var cachedAt=Date.parse(meta().lastLocalSaveAt)||0;
-      if(cache && (!rec || !cachedAt || cachedAt>=Date.parse(rec.updatedAt))) chosen=cleanData(cache);
-      window.DB=chosen;try{DB=chosen}catch(e){};writeJSON(LOCAL_KEY,chosen);return persistMirror(rec?'boot-idb':'migrate-localstorage',!rec&&useful(chosen)>0);
-    }).catch(function(e){console.warn('IndexedDB fallback',e);if(cache){window.DB=cleanData(cache);try{DB=window.DB}catch(_){}}}).then(function(){try{if(typeof migrate==='function')migrate();if(typeof refreshAll==='function')refreshAll()}catch(e){};var cover=$('cloud-loading-cover');if(cover)cover.classList.add('hide');setStatus('جاهز — الحفظ محلي وفوري','ok');updatePanel();backupReady=true;maintainBackups()});
+    idbGet(STATE_STORE,CURRENT_KEY).catch(function(error){
+      console.warn('IndexedDB fallback',error);
+      return null;
+    }).then(function(record){
+      var status=meta();
+      var cacheTime=Date.parse(status.lastLocalSaveAt)||0;
+      var preferCache=cache && (!record || cacheTime>(Date.parse(record.updatedAt)||0));
+      var chosen=preferCache?cache:record&&record.data?record.data:window.DB;
+      DB=window.DB=cleanData(chosen);
+      if(!preferCache && record && record.dataUpdatedAt){
+        status.lastLocalSaveAt=record.dataUpdatedAt;
+        saveMeta(status);
+      }
+      try{if(typeof migrate==='function')migrate();if(typeof refreshAll==='function')refreshAll()}catch(error){console.error(error)}
+      var cover=$('cloud-loading-cover');
+      if(cover)cover.classList.add('hide');
+      backupReady=true;
+      setStatus('جاهز — الحفظ محلي','ok');
+      maintainBackups();
+    });
   }
-  window.save=save=function(){return localSave()};
-  window.scheduleSync=function(){scheduleMirror('compatibility-save');return true};
+  window.save=save=localSave;
+  window.scheduleSync=localSave;
   window.manualSync=function(){return postCloudSnapshot(true)};
   window.manualSyncNow=window.manualSync;
   window.createCloudBackup=function(){return postCloudSnapshot(true)};
@@ -340,7 +385,7 @@
     }).catch(function(){toastSafe('تعذر الاتصال بخدمة Google')});
   };
   window.restoreLatestExternalBackup=restoreLatestCloudBackup;
-  window.HP_LOCAL_STORAGE={version:VERSION,endpoint:function(){return backend},open:openIDB,persist:persistMirror,snapshot:createLocalSnapshot,validate:validate,applyData:applyData,counts:counts,meta:meta,editEndpoint:editEndpoint,renderPanel:updatePanel,saveLocal:localSave,cloudBackup:postCloudSnapshot};
+  window.HP_LOCAL_STORAGE={version:VERSION,endpoint:function(){return backend},open:openIDB,snapshot:createLocalSnapshot,validate:validate,applyData:applyData,counts:counts,meta:meta,editEndpoint:editEndpoint,renderPanel:updatePanel,saveLocal:localSave,cloudBackup:postCloudSnapshot};
   window.addEventListener('online',maintainBackups);
   window.addEventListener('offline',updatePanel);
   window.createDeviceBackup=function(){return deviceBackup(true)};

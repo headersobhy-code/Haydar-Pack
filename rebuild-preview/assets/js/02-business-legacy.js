@@ -215,16 +215,16 @@
   };
 
   var oldSaveOrder=window.saveOrder;
-  window.saveOrder=function(){
+  window.saveOrder=async function(){
     ensureDiscountField();
     var oldId=$('o-edit-id')?$('o-edit-id').value:'';
     var oldCode=$('o-code')?$('o-code').value:'';
     var dis=n(($('o-discount')||{}).value);
-    if(oldSaveOrder) oldSaveOrder.apply(this,arguments);
+    if(oldSaveOrder && await oldSaveOrder.apply(this,arguments)===false)return false;
     if($('dr-order') && $('dr-order').classList.contains('open')) return;
     var o=oldId?getOrder(oldId):null;
     if(!o && oldCode) o=(DB.orders||[]).slice().reverse().find(function(x){return x.code===oldCode});
-    if(o){ o.invoiceDiscount=dis; o.discount=dis; try{save(true)}catch(e){} try{refreshAll()}catch(e){} }
+    if(o){ o.invoiceDiscount=dis; o.discount=dis; try{await save(true)}catch(e){} try{refreshAll()}catch(e){} }
   };
 
   var oldOpenOrderDetail=window.openOrderDetail;
